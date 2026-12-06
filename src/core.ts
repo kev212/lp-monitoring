@@ -49,6 +49,7 @@ import {
 import { reconcilePendingOpens } from './meteora/open.js'
 import { buildRebalanceRange, rebalanceOorDirection, nextRebalanceTimer, listRebalanceReopenIntents, persistRebalanceReopenIntent, reconcilePendingRebalanceOpens } from './meteora/rebalance.js'
 import { getRebalanceSettings } from './meteora/rebalanceSettings.js'
+import { clearOorAlertState, evaluateOorAlert, formatDuration, loadOorAlertState, saveOorAlertState } from './meteora/oorAlert.js'
 import { executeDirectionalPrecisionCurve, THRESHOLD_RATIO, THRESHOLD_MIN, RECOVERY_MS } from './meteora/precisionCurve.js'
 import { calculateFlipProgressPct, executeFlipMode, retryPendingFlipAdd } from './meteora/flipMode.js'
 import { evaluateTrigger, type BinData } from './risk/rules.js'
@@ -504,6 +505,7 @@ async function monitorSinglePosition(
           const account = await withValuationFallback(connection => connection.getAccountInfo(new PublicKey(pos.positionPubkey)))
           if (!account) {
             updatePositionStatus(pos.positionPubkey, 'closed')
+            clearOorAlertState(pos.positionPubkey)
             monitorRetries.delete(pos.positionPubkey)
             lastProcessedValuationAt.delete(pos.positionPubkey)
             console.log(`[monitor] ${pos.positionPubkey.slice(0, 8)} | position account absent on-chain — marked closed`)
@@ -683,6 +685,9 @@ async function monitorSinglePosition(
     // A position bound to an active runner cycle exits only via the runner's own
     // policy (TP/SL/trailing/drift); global BIN_RANGE must not close it out.
     const runnerManaged = findCycleByPosition(pos.positionPubkey) !== null
+
+    await maybeSendOorAlert(connection, pos, valuation, pnlPercent, tokenLabel).catch(err =>
+      console.log(`[oor-alert] ${tokenLabel} | failed: ${err instanceof Error ? err.message : 'unknown'}`))
 
     const flipHandled = await maybeRunFlipMode(pos, valuation.lowerBinId, valuation.upperBinId, valuation.poolActiveBinId)
     if (flipHandled) {
@@ -1218,6 +1223,68 @@ async function maybeRunFlipMode(
     )
     return true
   }
+}
+
+async function maybeSendOorAlert(
+  connection: Connection,
+  pos: PositionRow,
+  valuation: ValuationResult,
+  pnlPercent: number,
+  tokenLabel: string,
+): Promise<void> {
+  if (!config.oorAlertEnabled) return
+  // Reshape/rebalance intentionally move the range; do not alert on their transient OOR state.
+  if (pos.rebalanceBusy || pos.flipModeBusy || pos.flipModePendingAdd || pos.precisionCurveBusy) return
+  if (listRebalanceReopenIntents().some(intent => intent.positionPubkey === pos.positionPubkey)) return
+
+  const { poolActiveBinId: active, lowerBinId: lower, upperBinId: upper } = valuation
+  const prev = loadOorAlertState(pos.positionPubkey)
+  const direction = rebalanceOorDirection(active, lower, upper)
+
+  let binStep: number | null = null
+  if (direction === 'up') {
+    try {
+      binStep = (await getPool(connection, new PublicKey(pos.poolPubkey))).lbPair.binStep
+    } catch (err) {
+      console.log(`[oor-alert] ${tokenLabel} | binStep unavailable: ${err instanceof Error ? err.message : 'unknown'}`)
+      return
+    }
+  }
+
+  const now = Date.now()
+  const result = evaluateOorAlert({
+    active, lower, upper, binStep, now, prev,
+    options: {
+      upThresholdPct: config.oorAlertUpPct,
+      downDelayMs: config.oorAlertDownDelaySec * 1000,
+      repeatMs: config.oorAlertRepeatMin * 60_000,
+    },
+  })
+  if (result.next.direction !== prev.direction || result.next.since !== prev.since || result.next.lastAlertAt !== prev.lastAlertAt || result.next.alerted !== prev.alerted) {
+    saveOorAlertState(pos.positionPubkey, result.next)
+  }
+  if (result.action === 'none') return
+
+  const pnl = `${pnlPercent >= 0 ? '+' : ''}${pnlPercent.toFixed(2)}%`
+  const range = `${lower}-${upper}`
+  if (result.action === 'recovered') {
+    sendNotification(
+      `✅ <b>Back in range</b>\n\n<b>${tokenLabel}</b>\n` +
+      `Range: <b>${range}</b> | active: <b>${active}</b>\n` +
+      `Out of range selama: <b>${formatDuration(result.oorDurationMs ?? 0)}</b>\nPnL: <b>${pnl}</b>`
+    )
+    return
+  }
+  const up = result.action === 'alert-up'
+  sendNotification(
+    `${up ? '🔺' : '🔻'} <b>OUT OF RANGE ${up ? 'ATAS' : 'BAWAH'}</b>\n\n<b>${tokenLabel}</b>\n` +
+    `Range: <b>${range}</b> | active: <b>${active}</b>\n` +
+    (up
+      ? `Jarak di atas upper bin: <b>${(result.upDistancePct ?? 0).toFixed(2)}%</b>\n`
+      : `OOR selama: <b>${formatDuration(result.oorDurationMs ?? 0)}</b>\n`) +
+    `PnL: <b>${pnl}</b>`
+  )
+  console.log(`[oor-alert] ${tokenLabel} | ${result.action} sent`)
 }
 
 async function maybeRunAutoRebalance(

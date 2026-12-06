@@ -143,6 +143,10 @@ FLIP_MODE_REPEAT_STEP_PCT=10
 # === Auto Rebalance ===
 REBALANCE_OOR_MINUTES=5
 
+OOR_ALERT_ENABLED=true
+OOR_ALERT_UP_PCT=5
+OOR_ALERT_DOWN_DELAY_SEC=30
+OOR_ALERT_REPEAT_MIN=5
 # === Telegram Open Position ===
 OPEN_MAX_PRICE_MOVE_BINS=3
 OPEN_SOL_FEE_RESERVE=0.02
@@ -228,6 +232,15 @@ Bot mengirim alert saat:
 - Exit sukses
 - Exit gagal
 
+- Posisi Meteora out of range (lihat di bawah) dan kembali in-range
+
+### Alert Out of Range (Meteora)
+
+- **OOR atas**: alert jika harga bin aktif sudah ≥ `OOR_ALERT_UP_PCT` (default 5%) di atas harga upper bin.
+- **OOR bawah**: alert jika bin aktif di bawah lower bin terus-menerus ≥ `OOR_ALERT_DOWN_DELAY_SEC` (default 30 detik).
+- Selama masih OOR, alert diulang tiap `OOR_ALERT_REPEAT_MIN` menit (default 5).
+- Alert "kembali in-range" dikirim sekali setelah ada alert OOR sebelumnya.
+- Nonaktifkan dengan `OOR_ALERT_ENABLED=false`.
 ## Build
 
 ```bash

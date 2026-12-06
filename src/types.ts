@@ -165,6 +165,10 @@ export interface Config {
   flipModeRepeatStepPct: number
   rebalanceOorMinutes: number
   raydiumEnabled: boolean
+  oorAlertEnabled: boolean
+  oorAlertUpPct: number
+  oorAlertDownDelaySec: number
+  oorAlertRepeatMin: number
   raydiumRebalanceMode: RebalanceMode
   raydiumSlippageBps: number
   raydiumPollMs: number
